@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="矩阵">
+<meta name="theme-color" content="#e9e9ea">
+<meta name="format-detection" content="telephone=no">
+<title>矩阵</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png">
+<link rel="icon" type="image/png" sizes="64x64" href="icons/favicon.png">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="bar">
+    <div class="dim-info" id="dimInfo"></div>
+    <div class="bar-right">
+      <button class="mini wide" id="btnSteps">分步</button>
+      <button class="mini wide" id="btnUndo">撤销</button>
+      <button class="mini wide" id="btnClear">清空</button>
+    </div>
+  </header>
+
+  <main class="display" id="display">
+    <div class="calc" id="calc"></div>
+    <div class="panel-area" id="panelArea"></div>
+  </main>
+
+  <nav class="chips" id="chips">
+    <button data-fn="charpoly">特征多项式</button>
+    <button data-fn="eig">特征值·特征向量</button>
+    <button data-fn="diag">相似对角化</button>
+    <button data-fn="orth">正交对角化</button>
+    <button data-fn="quad">二次型</button>
+  </nav>
+
+  <nav class="chips" id="chips2">
+    <button data-fn="solve">解方程组</button>
+    <button data-fn="adj">伴随矩阵</button>
+    <button data-fn="rank">秩</button>
+    <button data-fn="trace">迹</button>
+  </nav>
+
+  <section class="keypad-wrap">
+    <div class="keypad" id="keypad">
+      <button class="key k-fn" data-k="det">det</button>
+      <button class="key k-fn" data-k="inv"><span class="pl">A<i>−1</i></span></button>
+      <button class="key k-fn" data-k="pow"><span class="pl">A<i>N</i></span></button>
+      <button class="key k-fn" data-k="tr"><span class="pl">A<i>T</i></span></button>
+      <button class="key k-fn" data-k="del">⌫</button>
+
+      <button class="key" data-k="7">7</button>
+      <button class="key" data-k="8">8</button>
+      <button class="key" data-k="9">9</button>
+      <button class="key k-op" data-k="div">÷</button>
+      <button class="key k-fn" data-k="lu">LU</button>
+
+      <button class="key" data-k="4">4</button>
+      <button class="key" data-k="5">5</button>
+      <button class="key" data-k="6">6</button>
+      <button class="key k-op" data-k="mul">×</button>
+      <button class="key k-fn" data-k="next">→</button>
+
+      <button class="key" data-k="1">1</button>
+      <button class="key" data-k="2">2</button>
+      <button class="key" data-k="3">3</button>
+      <button class="key k-op" data-k="sub">−</button>
+      <button class="key k-fn" data-k="enter">↵</button>
+
+      <button class="key" data-k="slash">/</button>
+      <button class="key" data-k="0">0</button>
+      <button class="key" data-k="neg">±</button>
+      <button class="key k-op" data-k="add">+</button>
+      <button class="key k-eq" data-k="eq">=</button>
+    </div>
+  </section>
+
+</div>
+
+<script src="js/core.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
