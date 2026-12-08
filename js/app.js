@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const { Frac, Mat, parseFrac, matSub, matScale } = MC;
+  const { Frac, Mat, parseFrac, parseValue, matSub, matScale } = MC;
 
   /* ---------------- DOM ---------------- */
   const $ = (id) => document.getElementById(id);
@@ -36,6 +36,7 @@
     mark: null,
     lu: null,
     panel: null,
+    decomp: null,
     steps: false,
     adj: null,
     undo: []
@@ -63,6 +64,25 @@
   }
   function cloneMat(m) { return new Mat(m.r, m.c, m.a.map((r) => r.slice())); }
 
+  /** 单元格是否「空/零」 */
+  function isZeroCell(raw) {
+    if (raw === '' || raw === '0' || raw === '-0') return true;
+    try { return parseValue(raw).frac.isZero(); } catch (e) { return false; }
+  }
+
+  /** 大分母（近似值）显示成小数，并把接近整数的吸附过去 */
+  function niceNum(f) {
+    const v = f.toNumber();
+    if (!isFinite(v)) return '—';
+    const r = Math.round(v);
+    if (Math.abs(v - r) < 1e-6) return String(r);
+    return String(parseFloat(v.toPrecision(9)));
+  }
+
+  function fracToText(f) {
+    return f.d <= 100000n ? f.toString() : niceNum(f);
+  }
+
   let toastTimer = null;
   function toast(msg, ms) {
     let t = document.querySelector('.toast');
@@ -74,8 +94,10 @@
   }
 
   /* ---------------- 数学排版 ---------------- */
-  function fracNode(f) {
+  function fracNode(f, compact) {
     if (f.d === 1n) return el('span', null, String(f.n).replace(/-/g, MINUS));
+    if (f.d > 100000n) return el('span', null, niceNum(f).replace(/-/g, MINUS));
+    if (compact) return el('span', null, f.toString().replace(/-/g, MINUS));
     const w = el('span', 'frac');
     w.appendChild(el('span', 'n', String(f.n).replace(/-/g, MINUS)));
     w.appendChild(el('span', 'd', String(f.d)));
@@ -90,8 +112,16 @@
 
   function matNode(rowsArr, cols, small) {
     const wrap = el('div', 'mat' + (small ? ' sm' : ''));
+    if (!small && cols >= 5) {
+      wrap.style.setProperty('--cw', cols >= 7 ? '27px' : '33px');
+      wrap.style.setProperty('--ch', '28px');
+      wrap.style.setProperty('--fs', '13px');
+    }
     const grid = el('div', 'mat-grid');
-    grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+    // 小矩阵按内容排布，避免 √2/2 这类文字挤在一起；大矩阵等宽
+    grid.style.gridTemplateColumns = small
+      ? `repeat(${cols}, max-content)`
+      : `repeat(${cols}, minmax(0, 1fr))`;
     for (let i = 0; i < rowsArr.length; i++) {
       for (let j = 0; j < cols; j++) {
         const c = el('div', 'mcell');
@@ -103,11 +133,11 @@
     return wrap;
   }
 
-  function matOfFracs(M, small) {
+  function matOfFracs(M, small, compact) {
     const rows = [];
     for (let i = 0; i < M.r; i++) {
       const r = [];
-      for (let j = 0; j < M.c; j++) r.push(fracNode(M.a[i][j]));
+      for (let j = 0; j < M.c; j++) r.push(fracNode(M.a[i][j], compact));
       rows.push(r);
     }
     return matNode(rows, M.c, small);
@@ -211,7 +241,7 @@
     const m = state.nodes[i];
     state.rows = m.r;
     state.cols = m.c;
-    state.cells = m.a.map((r) => r.map((f) => f.toString()));
+    state.cells = m.a.map((r) => r.map((f) => fracToText(f)));
     state.sel = { r: 0, c: 0 };
   }
 
@@ -294,30 +324,42 @@
     return el('span', 'expr-op' + (op === '=' ? ' eq' : ''), OP_CHAR[op]);
   }
 
-  function cellNode(i, j) {
+  function cellNode(i, j, compact) {
     const c = el('div', 'cell');
     const raw = state.cells[i][j];
     const isSel = i === state.sel.r && j === state.sel.c;
     if (isSel) c.classList.add('sel');
-    let f = null;
-    try { f = parseFrac(raw); } catch (e) { f = null; }
-    if (isSel || f === null || f.d === 1n) {
-      c.textContent = raw === '' ? '0' : displayText(raw);
+    if (raw === '') {
+      c.classList.add('empty');
+    } else if (isSel || !/^-?\d+(?:\/-?\d+)?$/.test(raw)) {
+      // 正在编辑，或本身是 √2 之类的表达式 → 原样显示文本
+      c.textContent = displayText(raw);
     } else {
-      c.appendChild(fracNode(f));
+      let f = null;
+      try { f = parseValue(raw).frac; } catch (e) { f = null; }
+      if (f && f.d !== 1n) c.appendChild(fracNode(f, compact));
+      else c.textContent = displayText(raw);
+      if (!f) c.classList.add('bad');
     }
-    if (f === null && !isSel) c.classList.add('bad');
     c.dataset.r = i;
     c.dataset.c = j;
     return c;
   }
 
   function buildMatrix() {
+    const n = Math.max(state.cols, state.rows);
+    const dim = n <= 3 ? 0 : n <= 4 ? 1 : n <= 5 ? 2 : n <= 6 ? 3 : 4;
+    const S = [[54, 46, 21], [46, 40, 18], [38, 34, 16], [32, 30, 14], [27, 25, 12]][dim];
+
     const wrap = el('div', 'mat');
+    wrap.style.setProperty('--cw', S[0] + 'px');
+    wrap.style.setProperty('--ch', S[1] + 'px');
+    wrap.style.setProperty('--fs', S[2] + 'px');
+
     const grid = el('div', 'mat-grid');
     grid.style.gridTemplateColumns = `repeat(${state.cols}, minmax(0, 1fr))`;
     for (let i = 0; i < state.rows; i++) {
-      for (let j = 0; j < state.cols; j++) grid.appendChild(cellNode(i, j));
+      for (let j = 0; j < state.cols; j++) grid.appendChild(cellNode(i, j, dim >= 2));
     }
     wrap.appendChild(grid);
     return wrap;
@@ -361,6 +403,7 @@
   function renderCalc() {
     calcEl.textContent = '';
     if (!state.nodes.length) return;
+    if (state.decomp) { renderDecomp(); return; }
     syncActive();
 
     const scroll = el('div', 'expr-scroll');
@@ -403,17 +446,175 @@
     if (state.lu) calcEl.appendChild(luNode());
   }
 
+  /* ---------------- 进阶功能：内联显示在计算区 ---------------- */
+
+  function eqCap(base, sup) {
+    const s = el('div', 'eq-cap');
+    s.appendChild(document.createTextNode(base));
+    if (sup) s.appendChild(el('sup', null, sup));
+    return s;
+  }
+
+  function eqItem(matEl, base, sup) {
+    const it = el('div', 'eq-item');
+    matEl.classList.add('xs');
+    it.appendChild(matEl);
+    it.appendChild(eqCap(base, sup));
+    return it;
+  }
+
+  function vecTextFrag(v) {
+    const frag = document.createDocumentFragment();
+    frag.appendChild(el('span', null, '('));
+    v.forEach((x, i) => {
+      if (i) frag.appendChild(el('span', null, '，'));
+      frag.appendChild(fracNode(x));
+    });
+    frag.appendChild(el('span', null, ')'));
+    frag.appendChild(el('sup', null, 'T'));
+    return frag;
+  }
+
+  function noteRow(label, frag) {
+    const r = el('div', 'decomp-note');
+    if (label) r.appendChild(el('span', 'nk', label));
+    if (frag) r.appendChild(frag);
+    return r;
+  }
+
+  /** 二次型多项式 f(x₁,…,xₙ) = Σ aᵢⱼxᵢxⱼ */
+  function quadPolyNode(M) {
+    const box = el('div', 'quad-poly');
+    box.appendChild(el('span', 'q-head', 'f('));
+    for (let i = 0; i < M.c; i++) {
+      if (i) box.appendChild(el('span', null, '，'));
+      box.appendChild(el('span', null, 'x' + SUB[i + 1]));
+    }
+    box.appendChild(el('span', 'q-head', ')'));
+    box.appendChild(el('span', 'binop', '='));
+
+    let first = true;
+    for (let i = 0; i < M.r; i++) {
+      for (let j = i; j < M.c; j++) {
+        const c = i === j ? M.a[i][j] : M.a[i][j].mul(new Frac(2n));
+        if (c.isZero()) continue;
+        if (first) {
+          if (c.sign() < 0) box.appendChild(el('span', 'binop', MINUS));
+          first = false;
+        } else {
+          box.appendChild(el('span', 'binop', c.sign() < 0 ? MINUS : '+'));
+        }
+        const a = c.abs();
+        if (!a.isOne()) box.appendChild(fracNode(a));
+        box.appendChild(el('span', null, 'x' + SUB[i + 1]));
+        if (i === j) box.appendChild(el('sup', null, '2'));
+        else box.appendChild(el('span', null, 'x' + SUB[j + 1]));
+      }
+    }
+    if (first) box.appendChild(el('span', null, '0'));
+    return box;
+  }
+
+  function renderDecomp() {
+    const d = state.decomp;
+    if (!d) return;
+    const wrap = el('div', 'decomp');
+    const main = el('div', 'decomp-main');
+    const notes = el('div', 'decomp-notes');
+
+    if (d.kind === 'diag') {
+      const row = el('div', 'eq-row');
+      row.appendChild(eqItem(matOfFracs(d.data.M, true, true), 'A'));
+      row.appendChild(el('span', 'eq-op', '='));
+      row.appendChild(eqItem(matOfFracs(d.data.P, true, true), 'P'));
+      row.appendChild(eqItem(matOfFracs(d.data.L, true, true), 'Λ'));
+      row.appendChild(eqItem(matOfFracs(d.data.Pinv, true, true), 'P', '−1'));
+      const scroll = el('div', 'eq-scroll');
+      scroll.appendChild(row);
+      main.appendChild(scroll);
+
+      const lv = el('div', 'decomp-note');
+      d.data.values.forEach((v, i) => {
+        if (i) lv.appendChild(el('span', null, '　'));
+        lv.appendChild(el('span', 'nk', 'λ' + SUB[i + 1] + ' ='));
+        lv.appendChild(fracNode(v));
+      });
+      notes.appendChild(lv);
+      d.data.vectors.forEach((v, i) => {
+        notes.appendChild(noteRow('ξ' + SUB[i + 1] + ' =', vecTextFrag(v)));
+      });
+      notes.appendChild(el('div', 'decomp-note', `P⁻¹AP = Λ ${d.data.check ? '✓' : '✗'}`));
+      notes.appendChild(el('div', 'decomp-note',
+        `A = PΛP⁻¹ ${MC.matEqual(d.data.prod, d.data.M) ? '✓' : '✗'}`));
+    } else if (d.kind === 'orth') {
+      const { cols, values } = d.data;
+      const n = values.length;
+      const qRows = [], qtRows = [], lRows = [];
+      for (let i = 0; i < n; i++) {
+        const qr = [], qtr = [], lr = [];
+        for (let j = 0; j < n; j++) {
+          qr.push(qEntryNode(cols[j], i, true));
+          qtr.push(qEntryNode(cols[i], j, true));
+          lr.push(fracNode(i === j ? values[i] : new Frac(0n), true));
+        }
+        qRows.push(qr); qtRows.push(qtr); lRows.push(lr);
+      }
+      const row = el('div', 'eq-row');
+      row.appendChild(eqItem(matOfFracs(d.data.M, true, true), 'A'));
+      row.appendChild(el('span', 'eq-op', '='));
+      row.appendChild(eqItem(matNode(qRows, n, true), 'Q'));
+      row.appendChild(eqItem(matNode(lRows, n, true), 'Λ'));
+      row.appendChild(eqItem(matNode(qtRows, n, true), 'Q', 'T'));
+      const scroll = el('div', 'eq-scroll');
+      scroll.appendChild(row);
+      main.appendChild(scroll);
+
+      const lv = el('div', 'decomp-note');
+      let first = true;
+      for (let i = 0; i < values.length; i++) {
+        if (i > 0 && values[i].eq(values[i - 1])) continue;
+        if (!first) lv.appendChild(el('span', null, '　'));
+        first = false;
+        lv.appendChild(el('span', 'nk', 'λ'));
+        lv.appendChild(fracNode(values[i]));
+        let mult = 1;
+        for (let k = i + 1; k < values.length && values[k].eq(values[i]); k++) mult++;
+        if (mult > 1) lv.appendChild(el('span', 'vec-label', `（${mult} 重）`));
+      }
+      notes.appendChild(lv);
+      const chk = verifyDiag({ diag: { cols, values } }, d.data.M);
+      notes.appendChild(el('div', 'decomp-note', `QᵀAQ = Λ ${chk.e1 < 1e-9 ? '✓' : '✗'}`));
+      notes.appendChild(el('div', 'decomp-note', `QᵀQ = E ${chk.e2 < 1e-9 ? '✓' : '✗'}`));
+    } else if (d.kind === 'quad') {
+      main.appendChild(quadPolyNode(d.data.M));
+      const q = d.data.q;
+      q.minors.forEach((v, i) => {
+        const r = el('div', 'decomp-note');
+        r.appendChild(el('span', 'nk', 'Δ' + SUB[i + 1] + ' ='));
+        r.appendChild(fracNode(v));
+        notes.appendChild(r);
+      });
+      const names = {
+        positive: '正定', negative: '负定',
+        semipositive: '半正定', seminegative: '半负定',
+        indefinite: '不定', zero: '零矩阵'
+      };
+      notes.appendChild(el('div', 'decomp-note s', `结论：${names[q.verdict] || q.verdict}`));
+      notes.appendChild(el('div', 'decomp-note',
+        `惯性指数 p = ${q.pos}，q = ${q.neg}，秩 = ${q.rank}`));
+    }
+
+    wrap.appendChild(main);
+    wrap.appendChild(notes);
+    calcEl.appendChild(wrap);
+  }
+
   function renderPanel() {
     panelArea.textContent = '';
     const btns = document.querySelectorAll('.chips button');
-    if (!state.panel) {
-      btns.forEach((b) => b.classList.remove('on'));
-      return;
-    }
-    panelArea.appendChild(state.panel.node);
-    btns.forEach((b) => {
-      b.classList.toggle('on', b.dataset.fn === state.panel.kind);
-    });
+    const activeKind = state.panel ? state.panel.kind : (state.decomp ? state.decomp.kind : null);
+    btns.forEach((b) => b.classList.toggle('on', b.dataset.fn === activeKind));
+    if (state.panel) panelArea.appendChild(state.panel.node);
   }
 
   /* ---------------- 持久化 ---------------- */
@@ -488,6 +689,7 @@
     state.lu = null;
     state.panel = null;
     state.mark = null;
+    state.decomp = null;
   }
 
   /** 单元格被改动：清掉结果面板；已求值的式子作废，只留当前矩阵 */
@@ -495,6 +697,7 @@
     state.panel = null;
     state.lu = null;
     state.mark = null;
+    state.decomp = null;
     if (state.ops.indexOf('=') >= 0) {
       const lastMat = state.nodes[state.nodes.length - 1];
       state.nodes = [lastMat];
@@ -512,10 +715,25 @@
     onCellEdit();
     const cur = cellText();
     let next;
-    if (cur === '' || cur === '0' || cur === '-0') next = d;
-    else if (cur === '-') next = '-' + d;
+    if (cur === '' || cur === '0') next = d;
+    else if (cur === '-' || cur === '-0') next = '-' + d;
     else next = cur + d;
-    if (next.replace('-', '').length > 9) return;
+    if (next.length > 24) return;
+    setCellText(next);
+    renderAll();
+  }
+
+  /** 输入表达式字符：√ ^ ( ) . */
+  function typeChar(ch) {
+    if (!state.nodes.length) ensureNode();
+    onCellEdit();
+    const cur = cellText();
+    const isDefault = cur === '' || cur === '0' || cur === '-0';
+    let next;
+    if (isDefault) next = ch === '.' ? '0.' : ch;
+    else if (ch === '.' && cur.indexOf('.') >= 0) return;
+    else next = cur + ch;
+    if (next.length > 24) return;
     setCellText(next);
     renderAll();
   }
@@ -537,11 +755,66 @@
     renderAll();
   }
 
+  function colAllZero(c) {
+    for (let i = 0; i < state.rows; i++) if (!isZeroCell(state.cells[i][c])) return false;
+    return true;
+  }
+
+  function rowAllZero(r) {
+    for (let j = 0; j < state.cols; j++) if (!isZeroCell(state.cells[r][j])) return false;
+    return true;
+  }
+
+  function removeColumn(c) {
+    for (let i = 0; i < state.rows; i++) state.cells[i].splice(c, 1);
+    state.cols--;
+    state.sel.c = Math.min(state.sel.c, state.cols - 1);
+  }
+
+  function removeRow(r) {
+    state.cells.splice(r, 1);
+    state.rows--;
+    // 删行后光标落到「上一行的最后一列」
+    state.sel = { r: Math.max(0, r - 1), c: state.cols - 1 };
+  }
+
   function backspace() {
     if (!state.nodes.length) return;
+    const { r, c } = state.sel;
+    const raw = state.cells[r][c];
+
+    // 1) 本格有内容 → 删掉最后一个字符；删空时先归零（再按一次才清空）
+    if (!isZeroCell(raw)) {
+      onCellEdit();
+      const next = raw.slice(0, -1);
+      state.cells[r][c] = (next === '' || next === '-') ? '0' : next;
+      renderAll();
+      return;
+    }
+
+    // 2) 整列都是 0 → 削掉这一列
+    if (state.cols > 1 && colAllZero(c)) {
+      pushUndo();
+      onCellEdit();
+      removeColumn(c);
+      renderAll();
+      return;
+    }
+
+    // 3) 整行都是 0 → 削掉这一行
+    if (state.rows > 1 && rowAllZero(r)) {
+      pushUndo();
+      onCellEdit();
+      removeRow(r);
+      renderAll();
+      return;
+    }
+
+    // 4) 清空本格（变成真正的空位），光标左移
+    pushUndo();
     onCellEdit();
-    const cur = cellText();
-    setCellText(cur.length <= 1 ? '0' : cur.slice(0, -1));
+    state.cells[r][c] = '';
+    if (c > 0) state.sel.c = c - 1;
     renderAll();
   }
 
@@ -550,8 +823,13 @@
     const { r, c } = state.sel;
     if (r >= state.rows || c >= state.cols) return;
     const raw = state.cells[r][c];
-    if (raw === '' || raw === '-') { state.cells[r][c] = '0'; return; }
-    try { state.cells[r][c] = parseFrac(raw).toString(); } catch (e) { /* 保留 */ }
+    if (raw === '') return;                 // 空位保持空
+    if (raw === '-') { state.cells[r][c] = '0'; return; }
+    try {
+      const v = parseValue(raw);
+      // 精确值规范化成最简分数；含无理数则保留原表达式（如 √2）
+      state.cells[r][c] = v.approx ? raw : v.frac.toString();
+    } catch (e) { /* 保留原样，等用户修 */ }
   }
 
   function addColumn() {
@@ -820,6 +1098,45 @@
     if (kind === 'adj') { opAdjugate(); return; }
 
     const sig = signature();
+
+    // 进阶功能：直接画在计算区，再点一次还原成原矩阵
+    if (kind === 'diag' || kind === 'orth' || kind === 'quad') {
+      if (state.decomp && state.decomp.kind === kind && state.decomp.sig === sig) {
+        state.decomp = null;
+        renderAll();
+        return;
+      }
+      const M = readMatrix();
+      if (!M) return;
+      if (!M.isSquare()) { toast('该功能只对方阵有定义'); return; }
+      if ((kind === 'orth' || kind === 'quad') && !M.isSymmetric()) {
+        toast(kind === 'quad' ? '二次型的矩阵必须是对称矩阵' : '该矩阵不是实对称矩阵');
+        return;
+      }
+      let data = null;
+      try {
+        if (kind === 'diag') {
+          const d = MC.diagonalize(M);
+          if (!d.ok) { toast(d.reason); return; }
+          data = { M: cloneMat(M), P: d.P, L: d.L, Pinv: MC.inverse(d.P), values: d.values, vectors: d.vectors, check: d.check };
+          data.prod = MC.matMul(MC.matMul(d.P, d.L), data.Pinv);
+        } else if (kind === 'orth') {
+          const o = MC.orthonormalBasis(M);
+          data = { M: cloneMat(M), cols: o.cols, values: o.values };
+        } else {
+          const q = MC.quadraticForm(M);
+          data = { M: cloneMat(M), q };
+        }
+      } catch (e) { toast(e.message); return; }
+      state.panel = null;
+      state.decomp = { kind, sig, data };
+      renderAll();
+      try { panelArea.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) { /* 忽略 */ }
+      return;
+    }
+
+    // 基础功能：面板
+    if (state.decomp) { state.decomp = null; }
     if (state.panel && state.panel.kind === kind && state.panel.sig === sig) {
       state.panel = null;
       renderPanel();
@@ -829,13 +1146,11 @@
     const M = readMatrix();
     if (!M) return;
 
-    const squareNeeded = ['charpoly', 'eig', 'orth', 'diag', 'quad'];
+    const squareNeeded = ['charpoly', 'eig'];
     if (squareNeeded.indexOf(kind) >= 0 && !M.isSquare()) {
       toast('该功能只对方阵有定义');
       return;
     }
-    if (kind === 'orth' && !M.isSymmetric()) { toast('该矩阵不是实对称矩阵'); return; }
-    if (kind === 'quad' && !M.isSymmetric()) { toast('二次型的矩阵必须是对称矩阵'); return; }
     if (kind === 'solve' && M.c < 2) { toast('请把方程写成增广矩阵 [A|b]（至少 2 列）'); return; }
 
     let res;
@@ -845,9 +1160,6 @@
     try {
       if (kind === 'charpoly') node = cardCharpoly(res, M);
       else if (kind === 'eig') node = cardEigen(res, M);
-      else if (kind === 'orth') node = cardOrth(res, M);
-      else if (kind === 'diag') node = cardDiag(M);
-      else if (kind === 'quad') node = cardQuad(M);
       else if (kind === 'solve') node = cardSolve(M);
       else if (kind === 'rank') node = cardRank(res, M);
       else if (kind === 'trace') node = cardTrace(res, M);
@@ -1133,6 +1445,26 @@
     ll.appendChild(matOfFracs(d.L, true));
     card.appendChild(ll);
 
+    // P⁻¹ 与实际分解 A = P Λ P⁻¹
+    let Pinv = null;
+    try { Pinv = MC.inverse(d.P); } catch (e) { Pinv = null; }
+    if (Pinv) {
+      const li = el('div', 'line');
+      li.appendChild(el('span', 'k', 'P⁻¹'));
+      li.appendChild(matOfFracs(Pinv, true));
+      card.appendChild(li);
+
+      const prod = MC.matMul(MC.matMul(d.P, d.L), Pinv);
+      const le = el('div', 'line');
+      le.appendChild(el('span', 'k', 'A ='));
+      le.appendChild(matOfFracs(prod, true));
+      card.appendChild(le);
+
+      const okEq = MC.matEqual(prod, M);
+      card.appendChild(el('div', 'note',
+        `分解式：A = P Λ P⁻¹　${okEq ? '✓ 与原矩阵一致' : '✗ 与矩阵不一致'}`));
+    }
+
     card.appendChild(el('div', 'note', `验算：P⁻¹AP = Λ ${d.check ? '✓' : '✗'}`));
     return card;
   }
@@ -1253,11 +1585,11 @@
     return card;
   }
 
-  function qEntryNode(col, i) {
+  function qEntryNode(col, i, compact) {
     const sd = MC.sqrtSimplify(col.n2);
     const v = col.vec[i];
     if (v.isZero()) return el('span', null, '0');
-    if (sd.m === 1n) return fracNode(v.div(sd.k));
+    if (sd.m === 1n) return fracNode(v.div(sd.k), compact);
 
     const den = sd.k.mul(new Frac(sd.m));
     if (den.d !== 1n) return numNode(v.toNumber() / Math.sqrt(col.n2.toNumber()));
@@ -1266,6 +1598,16 @@
     let d = den.n;
     const g = bigGcd(num < 0n ? -num : num, d);
     if (g > 1n) { num /= g; d /= g; }
+
+    if (compact) {
+      let s = '';
+      if (num < 0n) s += MINUS;
+      const absNum = num < 0n ? -num : num;
+      if (absNum !== 1n) s += String(absNum);
+      s += '√' + sd.m;
+      if (d !== 1n) s += '/' + d;
+      return el('span', null, s);
+    }
 
     const w = el('span', 'frac');
     const top = el('span', 'n');
@@ -1344,6 +1686,11 @@
       case '5': case '6': case '7': case '8': case '9':
         typeDigit(k); break;
       case 'slash': typeSlash(); break;
+      case 'sqrt': typeChar('\u221a'); break;
+      case 'car': typeChar('^'); break;
+      case 'lp': typeChar('('); break;
+      case 'rp': typeChar(')'); break;
+      case 'dot': typeChar('.'); break;
       case 'neg': toggleSign(); break;
       case 'del': backspace(); break;
       case 'next': arrowRight(); break;
@@ -1419,6 +1766,7 @@
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const map = {
       '+': 'add', '-': 'sub', '*': 'mul', 'x': 'mul', 'X': 'mul', '/': 'slash',
+      '^': 'car', '(': 'lp', ')': 'rp', '.': 'dot', '\u221a': 'sqrt',
       '=': 'eq', 'Enter': 'eq', 'Backspace': 'del', 'ArrowRight': 'next', 'ArrowDown': 'enter'
     };
     if (/^[0-9]$/.test(e.key)) { handleKey(e.key); e.preventDefault(); return; }

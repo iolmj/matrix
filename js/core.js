@@ -90,33 +90,177 @@
     toString() { return this.d === B1 ? String(this.n) : this.n + '/' + this.d; }
   }
 
-  /** 解析用户输入："3" "-2" "3/4" "-2/5" "0.5" ""(→0) */
-  function parseFrac(input) {
-    if (input === null || input === undefined) return new Frac(B0);
-    let s = String(input).trim().replace(/[\u2212\u2013\u2014]/g, '-').replace(/\s+/g, '');
-    if (s === '' || s === '-' || s === '+' || s === '/') return new Frac(B0);
-    if (s.indexOf('/') >= 0) {
-      const parts = s.split('/');
-      if (parts.length !== 2) throw new MCError('分数格式错误：' + s);
-      const a = parseFrac(parts[0]);
-      const b = parseFrac(parts[1]);
-      if (b.isZero()) throw new MCError('分母不能为 0');
-      return a.div(b);
-    }
-    if (s.indexOf('.') >= 0) {
-      const neg = s.startsWith('-');
-      const body = neg ? s.slice(1) : s;
-      const seg = body.split('.');
-      if (seg.length !== 2) throw new MCError('小数格式错误：' + s);
-      const ip = seg[0] || '0';
-      const fp = seg[1] || '';
-      if (!/^\d*$/.test(ip) || !/^\d*$/.test(fp)) throw new MCError('无法解析：' + s);
-      const den = bpow(10n, BigInt(fp.length));
-      const num = BigInt((ip || '0') + (fp || '0'));
-      return new Frac(neg ? -num : num, den);
-    }
-    return new Frac(BigInt(s));
+  /* ---------------- 元素表达式解析 ----------------
+   * 支持：整数、小数、分数、括号、+ − × ÷、^ 乘方、√ 开方
+   * 例：3、-2/5、0.75、√2、√2/2、2^3、2^-2、2^(1/2)、(1+2)*3、2√3
+   * 能整除/开尽时保持精确有理数；含无理数时退化为 1e-9 精度的有理近似（approx = true）
+   */
+
+  const APPROX_DEN = 1000000000n;
+
+  function fromNumber(x) {
+    if (!isFinite(x)) throw new MCError('数值无效');
+    return new Frac(BigInt(Math.round(x * 1e9)), APPROX_DEN);
   }
+
+  function approxV(x) {
+    if (!isFinite(x)) throw new MCError('数值无效');
+    return { frac: fromNumber(x), approx: true };
+  }
+
+  function exactSqrt(f) {
+    if (f.sign() < 0) return null;
+    const n = isqrtBig(f.n);
+    if (n === null) return null;
+    const d = isqrtBig(f.d);
+    if (d === null) return null;
+    return new Frac(n, d);
+  }
+
+  function decimalToFrac(t) {
+    if (t.indexOf('.') < 0) return new Frac(BigInt(t));
+    const seg = t.split('.');
+    const ip = seg[0] || '0';
+    const fp = seg[1] || '';
+    return new Frac(BigInt((ip || '0') + (fp || '0')), bpow(10n, BigInt(fp.length)));
+  }
+
+  function addV(a, b) {
+    if (a.approx || b.approx) return approxV(a.frac.toNumber() + b.frac.toNumber());
+    return { frac: a.frac.add(b.frac), approx: false };
+  }
+  function subV(a, b) {
+    if (a.approx || b.approx) return approxV(a.frac.toNumber() - b.frac.toNumber());
+    return { frac: a.frac.sub(b.frac), approx: false };
+  }
+  function mulV(a, b) {
+    if (a.approx || b.approx) return approxV(a.frac.toNumber() * b.frac.toNumber());
+    return { frac: a.frac.mul(b.frac), approx: false };
+  }
+  function divV(a, b) {
+    if (b.frac.isZero()) throw new MCError('分母不能为 0');
+    if (a.approx || b.approx) return approxV(a.frac.toNumber() / b.frac.toNumber());
+    return { frac: a.frac.div(b.frac), approx: false };
+  }
+  function sqrtV(v) {
+    if (!v.approx) {
+      const r = exactSqrt(v.frac);
+      if (r) return { frac: r, approx: false };
+    }
+    const x = v.frac.toNumber();
+    if (x < 0) throw new MCError('负数不能开平方');
+    return approxV(Math.sqrt(x));
+  }
+  function powV(base, e) {
+    if (e.approx) return approxV(Math.pow(base.frac.toNumber(), e.frac.toNumber()));
+    const ex = e.frac;
+    if (ex.isInt()) {
+      const k = Number(ex.n);
+      if (k === 0) return { frac: new Frac(B1), approx: false };
+      if (Math.abs(k) > 64) return approxV(Math.pow(base.frac.toNumber(), k));
+      let b = base.frac;
+      if (k < 0) {
+        if (b.isZero()) throw new MCError('0 不能取负次幂');
+        b = b.inv();
+      }
+      let r = new Frac(B1);
+      for (let i = 0; i < Math.abs(k); i++) r = r.mul(b);
+      return { frac: r, approx: base.approx };
+    }
+    // 非整数指数：分母为 2 时先试精确开方
+    if (ex.d === 2n) {
+      const root = exactSqrt(base.frac);
+      if (root) return powV({ frac: root, approx: base.approx }, { frac: new Frac(ex.n), approx: false });
+    }
+    const y = Math.pow(base.frac.toNumber(), ex.toNumber());
+    if (!isFinite(y)) throw new MCError('幂运算结果无效');
+    return approxV(y);
+  }
+
+  class ValueParser {
+    constructor(s) { this.s = s; this.i = 0; }
+    fail(msg) { throw new MCError(msg || ('无法解析：' + this.s)); }
+    skip() { while (this.i < this.s.length && this.s[this.i] === ' ') this.i++; }
+    cur() { this.skip(); return this.s[this.i]; }
+    parse() {
+      const v = this.expr();
+      this.skip();
+      if (this.i < this.s.length) this.fail();
+      return v;
+    }
+    expr() {
+      let v = this.term();
+      for (;;) {
+        const ch = this.cur();
+        if (ch === '+' || ch === '-' || ch === '\u2212') {
+          this.i++;
+          const r = this.term();
+          v = ch === '+' ? addV(v, r) : subV(v, r);
+        } else break;
+      }
+      return v;
+    }
+    term() {
+      let v = this.unary();
+      for (;;) {
+        const ch = this.cur();
+        if (ch === '*' || ch === '/' || ch === '\u00d7' || ch === '\u00f7') {
+          this.i++;
+          const r = this.unary();
+          v = (ch === '/' || ch === '\u00f7') ? divV(v, r) : mulV(v, r);
+        } else if (ch === '(' || ch === '\u221a') {
+          v = mulV(v, this.unary());
+        } else break;
+      }
+      return v;
+    }
+    unary() {
+      const ch = this.cur();
+      if (ch === '-' || ch === '\u2212') { this.i++; const v = this.unary(); return { frac: v.frac.neg(), approx: v.approx }; }
+      if (ch === '+') { this.i++; return this.unary(); }
+      return this.power();
+    }
+    power() {
+      const base = this.atom();
+      if (this.cur() === '^') {
+        this.i++;
+        return powV(base, this.unary());
+      }
+      return base;
+    }
+    atom() {
+      const ch = this.cur();
+      if (ch === undefined) this.fail('表达式不完整');
+      if (ch === '(') {
+        this.i++;
+        const v = this.expr();
+        if (this.cur() !== ')') this.fail('括号不匹配');
+        this.i++;
+        return v;
+      }
+      if (ch === '\u221a') {
+        this.i++;
+        return sqrtV(this.atom());
+      }
+      const m = /^(?:\d+(?:\.\d*)?|\.\d+)/.exec(this.s.slice(this.i));
+      if (!m) this.fail();
+      this.i += m[0].length;
+      return { frac: decimalToFrac(m[0]), approx: false };
+    }
+  }
+
+  /** 解析元素，返回 { frac, approx } */
+  function parseValue(input) {
+    if (input === null || input === undefined) return { frac: new Frac(B0), approx: false };
+    const s = String(input).trim()
+      .replace(/[\u2212\u2013\u2014]/g, '-')
+      .replace(/\s+/g, '');
+    if (s === '' || s === '-' || s === '+' || s === '/' || s === '^') return { frac: new Frac(B0), approx: false };
+    return new ValueParser(s).parse();
+  }
+
+  /** 解析成有理数（无理数取 1e-9 近似） */
+  function parseFrac(input) { return parseValue(input).frac; }
 
   /* ---------------- 矩阵 ---------------- */
 
@@ -1021,7 +1165,7 @@
   }
 
   return {
-    MCError, Frac, Mat, parseFrac,
+    MCError, Frac, Mat, parseFrac, parseValue,
     matAdd, matSub, matMul, matScale, matTranspose, matEqual, matFromVec,
     det, rank, inverse, lu, power, trace, rref,
     cofactor, adjugate,
